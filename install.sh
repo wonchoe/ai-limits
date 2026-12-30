@@ -8,7 +8,7 @@ to=$(wslpath "$win")/AiLimits
 net='C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
 mkdir -p "$to"
 (cd /mnt/c && taskkill.exe /IM AiLimits.exe /F >/dev/null 2>&1) && sleep 1 || true   # a running program cannot be replaced
-cp limits.py widget/Widget.cs "$to/"
+cp limits.py accounts.py widget/Widget.cs "$to/"
 cd "$to"
 "$(wslpath "$net")/csc.exe" /nologo /codepage:65001 /optimize+ /target:winexe /out:AiLimits.exe "/lib:$net\\WPF" \
   /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll "/r:$net\\System.Xaml.dll" \

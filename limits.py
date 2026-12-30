@@ -5,7 +5,7 @@ Nothing is configured: a new login in a folder of its own (~/.claude-third, ~/.c
 The programs themselves are asked, so the files with the logins are never opened, only looked for.
 A new kind of CLI: write a find_... and an ask_... function and add them to KINDS.
 """
-import glob, json, os, re, shutil, subprocess, sys, threading, time
+import glob, json, os, re, shlex, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
@@ -17,8 +17,34 @@ CLAUDE_FRESH = 1800  # Claude takes about 20 s of processor time to start: its o
 FORCE = "--now" in sys.argv
 COPY = re.compile(r"(bak|backup|old|copy|restored)", re.I)  # a copied login must not be used, it could log out the real one
 
+# The program of every AI and the variable that gives it a folder of its own. Gemini has none, it gets another home directory
+OWN = {"Claude": ("claude", "CLAUDE_CONFIG_DIR"), "Codex": ("codex", "CODEX_HOME"), "Gemini": ("agy", "HOME")}
+SHORT = "# made by AI Limits"
+
 
 # ---------- helpers ----------
+
+def command(kind, folder, win):
+    """What a person types to use the account in this folder"""
+    exe, variable = OWN[kind]
+    name = os.path.basename(folder)
+    if name == "." + kind.lower():
+        return exe
+    if win:
+        return '$env:%s="$HOME\\%s"; %s' % (variable, name, exe)
+    return "%s=~/%s %s" % (variable, shlex.quote(name), exe)
+
+
+def short(folder):
+    """The short command for this folder, if accounts.py has made one"""
+    name = os.path.basename(folder).lstrip(".")
+    try:
+        with open(HOME + "/.local/bin/" + name, encoding="utf-8", errors="replace") as f:
+            text = f.read(500)
+        return name if SHORT in text and folder in text else None
+    except OSError:
+        return None
+
 
 def windows_homes():
     return [d for d in glob.glob("/mnt/c/Users/*") if os.path.isdir(d + "/AppData") and os.access(d, os.R_OK)
@@ -219,21 +245,28 @@ def ask_codex(login, home, win):
 # ---------- Gemini (the program agy) ----------
 
 def find_gemini(home, win):
-    d = home + "/.gemini/antigravity-cli"
-    if os.path.isdir(d) and (win or glob.glob(d + "/antigravity-oauth-token*")):
-        yield {"dir": d, "quiet": bool(win)}  # Windows keeps this login elsewhere: say nothing when there is none
+    if win:
+        if os.path.isdir(home + "/.gemini/antigravity-cli"):
+            yield {"dir": home + "/.gemini", "quiet": True}  # Windows keeps this login elsewhere: say nothing when there is none
+        return
+    if glob.glob(home + "/.gemini/antigravity-cli/antigravity-oauth-token*"):
+        yield {"dir": home + "/.gemini"}
+    for d in folders(home):   # a folder that serves as the home directory of one more login
+        if os.path.basename(d).startswith(".gemini-") and glob.glob(d + "/.gemini/antigravity-cli/antigravity-oauth-token*"):
+            yield {"dir": d}
 
 
 def ask_gemini(login, home, win):
     exe = program("agy", win)
     if not exe:
         raise RuntimeError("program not found")
-    log = (home + "/AppData/Local/Temp" if win else CACHE) + "/ai-limits-agy.log"
+    more = {} if os.path.basename(login["dir"]) == ".gemini" else {"HOME": login["dir"]}
+    log = (home + "/AppData/Local/Temp" if win else CACHE) + "/ai-limits-agy%s.log" % os.path.basename(login["dir"]).replace(".gemini", "")
     if os.path.exists(log):
         os.remove(log)
     shown = log.replace("/mnt/c/", "C:\\").replace("/", "\\") if win else log
     r = subprocess.run([exe, "--log-file", shown, "usage", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
-                       timeout=WAIT, env=surroundings(exe, win), cwd=home if win else CACHE)
+                       timeout=WAIT, env=surroundings(exe, win, **more), cwd=home if win else CACHE)
     try:
         groups = json.loads(r.stdout.decode("utf-8", "replace"))["command"]["data"]["groups"]
     except (ValueError, KeyError, TypeError):
@@ -294,7 +327,8 @@ def main():
             r.setdefault("email", login.get("email"))
             r.setdefault("windows", [])
             r["error"] = "no answer in time" if isinstance(e, subprocess.TimeoutExpired) else str(e)
-        r.update(service=job["kind"], dir=os.path.basename(login["dir"]), key=key, where=job["where"])
+        r.update(service=job["kind"], dir=os.path.basename(login["dir"]), key=key, where=job["where"], place="Windows" if job["win"] else "WSL",
+                 command=command(job["kind"], login["dir"], job["win"]), short=None if job["win"] else short(login["dir"]))
         return r
 
     with ThreadPoolExecutor(2) as pool:
@@ -308,7 +342,7 @@ def main():
             if r.get("asof", 0) > a.get("asof", 0) + 60:
                 a.update(windows=r["windows"], asof=r["asof"])
                 a.pop("error", None)
-    state = {r["key"]: {k: v for k, v in r.items() if k not in ("where", "error", "key")} for r in results if r["windows"]}
+    state = {r["key"]: {k: v for k, v in r.items() if k not in ("where", "error", "key", "command", "short")} for r in results if r["windows"]}
     with open(STATE + ".new", "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False)
     os.replace(STATE + ".new", STATE)

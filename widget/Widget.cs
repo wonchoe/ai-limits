@@ -47,6 +47,7 @@ public class Widget : Window
         Turn = "M21 12a9 9 0 1 1 -2.64 -6.36L21 8M21 3v5h-5",
         Again = "M3 12a9 9 0 0 1 9 -9a9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1 -9 9a9.75 9.75 0 0 1 -6.74 -2.74L3 16M8 16H3v5",
         Gear = "M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3M15 4a2 2 0 1 0 0 4a2 2 0 1 0 0 -4M9 10a2 2 0 1 0 0 4a2 2 0 1 0 0 -4M15 16a2 2 0 1 0 0 4a2 2 0 1 0 0 -4",
+        Plus = "M12 5v14M5 12h14", Cross = "M6 6l12 12M18 6l-12 12",
         Shut = "M6 21l6 -6l6 6M6 3l6 6l6 -6";
 
     readonly StackPanel all = new StackPanel { HorizontalAlignment = HorizontalAlignment.Left };
@@ -55,6 +56,7 @@ public class Widget : Window
     WF.ToolStripMenuItem topItem, startItem, stripItem, showItem, againItem, langItem, quitItem;
     readonly WF.ContextMenuStrip menu = new WF.ContextMenuStrip();
     static bool ukrainian;
+    Dict pressed; Window sheet;
     Dict data, settings;
     bool busy; string problem;
 
@@ -76,7 +78,7 @@ public class Widget : Window
     public static void Main(string[] args)
     {
         Directory.CreateDirectory(Folder);
-        if (args.Length == 5 && args[0] == "--picture") { Picture(args[1], args[2] == "strip", args[3], args[4]); return; }
+        if (args.Length == 5 && args[0] == "--picture") { Picture(args[1], args[2], args[3], args[4]); return; }
         if (args.Length == 2 && args[0] == "--try") { Try(args[1]); return; }
         bool first;
         using (new Mutex(true, "AiLimitsWidget", out first))
@@ -112,14 +114,15 @@ public class Widget : Window
         // A place on a screen that is gone would hide the window
         if (Left < SystemParameters.VirtualScreenLeft - 20 || Left > SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80) Left = area.Right - Wide - ToEdge;
         if (Top < SystemParameters.VirtualScreenTop - 20 || Top > SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 80) Top = area.Top;
+        PreviewMouseLeftButtonDown += delegate { pressed = null; };  // a card that is hit writes itself down after this
         MouseLeftButtonDown += delegate {
             double x = Left, y = Top;
             try { DragMove(); } catch (InvalidOperationException) { }  // the button was already up again
-            if (Math.Abs(Left - x) + Math.Abs(Top - y) < 3) { if (strip) Fold(false); }  // a click, not a drag
+            if (Math.Abs(Left - x) + Math.Abs(Top - y) < 3) { if (strip) Fold(false); else if (pressed != null) Open(HowTo(pressed), 440); }  // a click, not a drag
             else SavePlace();
         };
         SizeChanged += Keep;
-        Closing += delegate(object s, System.ComponentModel.CancelEventArgs e) { e.Cancel = true; Hide(); };
+        Closing += delegate(object s, System.ComponentModel.CancelEventArgs e) { if (live) { e.Cancel = true; Hide(); } };
 
         showItem = Item(delegate { Toggle(); });
         stripItem = Item(delegate { Fold(!strip); });
@@ -133,7 +136,7 @@ public class Widget : Window
             var i = new WF.ToolStripMenuItem(code == "en" ? "English" : "Українська", null, delegate { settings["lang"] = code; ukrainian = code == "uk"; Save(); Draw(); });
             i.Tag = code; langItem.DropDownItems.Add(i);
         }
-        quitItem = Item(delegate { tray.Visible = false; Application.Current.Shutdown(); });
+        quitItem = Item(delegate { tray.Visible = false; live = false; Application.Current.Shutdown(); });
         menu.Items.AddRange(new WF.ToolStripItem[] { showItem, stripItem, againItem, new WF.ToolStripSeparator(), startItem, topItem, langItem, new WF.ToolStripSeparator(), quitItem });
         menu.Opening += delegate { Words(); };
         Words();
@@ -147,6 +150,13 @@ public class Widget : Window
         clock.Tick += delegate { if (problem == "wsl") Refresh(false); else Draw(); }; clock.Start();
         var asks = new DispatcherTimer { Interval = TimeSpan.FromMinutes(EveryMinutes) };
         asks.Tick += delegate { Refresh(false); }; asks.Start();
+        // accounts.py leaves this file when an account was added
+        var added = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        added.Tick += delegate {
+            var f = Path.Combine(Home, "changed");
+            if (!busy && File.Exists(f)) { try { File.Delete(f); } catch (IOException) { return; } Refresh(false); }
+        };
+        added.Start();
         Refresh(false);
     }
 
@@ -237,10 +247,12 @@ public class Widget : Window
     {
         // By itself the widget never wakes WSL up, only the button does
         if (!wanted && Run("-l --running -q", Encoding.Unicode, 20).Trim('\0', ' ', '\r', '\n', '\uFEFF') == "") return null;
-        var s = Run("--cd \"" + Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location) + "\" --exec python3 limits.py" + (wanted ? " --now" : ""), Encoding.UTF8, 200);
+        var s = Run("--cd \"" + Home + "\" --exec python3 limits.py" + (wanted ? " --now" : ""), Encoding.UTF8, 200);
         if (!s.TrimStart().StartsWith("{")) throw new Exception("no answer");
         return s;
     }
+
+    static readonly string Home = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
 
     static string Run(string args, Encoding enc, int seconds)
     {
@@ -275,15 +287,17 @@ public class Widget : Window
         if (!strip) inside.Children.Add(Foot());
         else if (problem != null && !busy) { var t = T("!", 16, Alarm, true); t.Margin = new Thickness(10, 0, 6, 0); t.ToolTip = Problem(); inside.Children.Add(t); }
 
-        // The glass: dark, with a cold light above on the left and a violet one below on the right
-        double round = strip ? 15 : 22;
-        var glass = new Grid { Margin = new Thickness(strip ? 0 : 1) };
-        if (!strip) glass.Width = Wide;
-        glass.Children.Add(new Border { CornerRadius = new CornerRadius(round), Background = Fade(1, C("#F6243F58"), 0, C("#F80F1826"), 0.34, C("#F80D1422"), 0.62, C("#F6242547"), 1) });
-        glass.Children.Add(new Border { CornerRadius = new CornerRadius(round), BorderThickness = new Thickness(1),
-            BorderBrush = Fade(1, C("#99BBD8F2"), 0, C("#33A9C0DC"), 0.35, C("#33A9C0DC"), 0.65, C("#88A9AEEB"), 1),
-            Padding = strip ? new Thickness(5) : new Thickness(8, 0, 8, 0), Child = inside });
-        all.Children.Add(glass);
+        all.Children.Add(Glass(inside, strip ? double.NaN : Wide, strip ? 15 : 22, strip ? new Thickness(5) : new Thickness(8, 0, 8, 0)));
+    }
+
+    // The glass: dark, with a cold light above on the left and a violet one below on the right
+    static FrameworkElement Glass(UIElement inside, double width, double round, Thickness pad)
+    {
+        var g = new Grid { Width = width, Margin = new Thickness(double.IsNaN(width) ? 0 : 1) };
+        g.Children.Add(new Border { CornerRadius = new CornerRadius(round), Background = Fade(1, C("#F6243F58"), 0, C("#F80F1826"), 0.34, C("#F80D1422"), 0.62, C("#F6242547"), 1) });
+        g.Children.Add(new Border { CornerRadius = new CornerRadius(round), BorderThickness = new Thickness(1),
+            BorderBrush = Fade(1, C("#99BBD8F2"), 0, C("#33A9C0DC"), 0.35, C("#33A9C0DC"), 0.65, C("#88A9AEEB"), 1), Padding = pad, Child = inside });
+        return g;
     }
 
     static new FrameworkElement Icon(string path, double size, Brush b, double thick = 1.3)
@@ -297,9 +311,11 @@ public class Widget : Window
         return new System.Windows.Shapes.Path { Data = k.Logo, Fill = k.Sign, Stretch = Stretch.Uniform, Width = size, Height = size, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     }
 
-    static UIElement Head()
+    UIElement Head()
     {
-        var d = new DockPanel { Height = 54, Margin = new Thickness(14, 0, 12, 0) };
+        var d = new DockPanel { Height = 54, Margin = new Thickness(14, 0, 4, 0) };
+        var plus = Button(null, Plus, delegate { Open(Add(), 400); }); plus.ToolTip = X("Add an account", "Додати акаунт"); plus.Margin = new Thickness(12, 0, 0, 0);
+        DockPanel.SetDock(plus, Dock.Right); d.Children.Add(plus);
         var right = T("Usage & Resets", 12.5, B("#C3CCD8")); DockPanel.SetDock(right, Dock.Right); d.Children.Add(right);
         d.Children.Add(Icon(Layers, 20, White));
         var t = T("AI Accounts", 17, White); t.FontWeight = FontWeights.Light; t.Margin = new Thickness(12, 0, 0, 1); d.Children.Add(t);
@@ -327,10 +343,11 @@ public class Widget : Window
         return new Border { Child = d, Margin = new Thickness(0, 14, 0, 0), BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = B("#2EC9D6E6") };
     }
 
-    static FrameworkElement Button(string s, string icon, Action act)
+    static Border Button(string s, string icon, Action act)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(Icon(icon, 14, White)); if (s != null) { var t = T(s, 12.5, White); t.Margin = new Thickness(8, 0, 0, 1); row.Children.Add(t); }
+        if (icon != null) row.Children.Add(Icon(icon, 14, White));
+        if (s != null) { var t = T(s, 12.5, White); t.Margin = new Thickness(icon == null ? 0 : 8, 0, 0, 1); row.Children.Add(t); }
         var b = new Border { Child = row, Height = 31, Padding = s == null ? new Thickness(8, 0, 8, 0) : new Thickness(13, 0, 14, 0), CornerRadius = new CornerRadius(9), Background = B("#12FFFFFF"),
             BorderBrush = B("#30C9D6E6"), BorderThickness = new Thickness(1), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
         b.MouseEnter += delegate { b.Background = B("#2BFFFFFF"); };
@@ -412,7 +429,8 @@ public class Widget : Window
             Put(end, 1, times);
             Put(g, 3, end);
         }
-        var card = Pane(k, 13, x != null && x.Used >= 90); card.Child = g; card.ToolTip = Tip(a, service);
+        var card = Pane(k, 13, x != null && x.Used >= 90); card.Child = g; card.ToolTip = Tip(a, service) + "\n\n" + X("Click to see how to use it", "Натисніть, щоб побачити, як ним користуватися");
+        card.Cursor = Cursors.Hand; card.PreviewMouseLeftButtonDown += delegate { pressed = a; };
         return card;
     }
 
@@ -483,6 +501,155 @@ public class Widget : Window
         return (days == 0 ? X("today", "сьогодні") : days == 1 ? X("tomorrow", "завтра") : (ukrainian ? (t.ToString("ddd d", Uk) + " " + t.ToString("MMM", Uk).TrimEnd((char)46)).ToLower(Uk) : t.ToString("ddd, MMM d", CultureInfo.InvariantCulture))) + " " + t.ToString("HH:mm");
     }
 
+    // ---------- sheets: small windows over the widget ----------
+
+    void Open(FrameworkElement inside, double width)
+    {
+        if (sheet != null) sheet.Close();
+        var w = new Window { Title = "AI Limits", WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, Topmost = Topmost,
+            ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight, UseLayoutRounding = true, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = Glass(inside, width, 18, new Thickness(20, 16, 20, 18)) };
+        w.PreviewKeyDown += delegate(object o, KeyEventArgs e) { if (e.Key == Key.Escape) w.Close(); };
+        w.MouseLeftButtonDown += delegate { try { w.DragMove(); } catch (InvalidOperationException) { } };
+        w.Closed += delegate { if (sheet == w) sheet = null; };
+        sheet = w; w.Show(); w.Activate();
+    }
+
+    void Close(object nothing) { if (sheet != null) sheet.Close(); }
+
+    UIElement TitleRow(string s, string small, Look k)
+    {
+        var d = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+        var x = Button(null, Cross, delegate { Close(null); }); x.ToolTip = X("Close", "Закрити"); DockPanel.SetDock(x, Dock.Right); d.Children.Add(x);
+        if (k != null) { var l = Logo(k, k.Size); l.Margin = new Thickness(0, 0, 11, 0); d.Children.Add(l); }
+        var t = T(s, 17, White); d.Children.Add(t);
+        var n = T(small, 13, Pale); n.Margin = new Thickness(9, 3, 10, 0); n.TextTrimming = TextTrimming.CharacterEllipsis; d.Children.Add(n);
+        return d;
+    }
+
+    static TextBlock Words(string s, double top)
+    {
+        var t = T(s, 12.5, B("#C3CCD8")); t.TextWrapping = TextWrapping.Wrap; t.LineHeight = 18; t.Margin = new Thickness(0, top, 0, 0); return t;
+    }
+
+    // A command that can be copied
+    static UIElement Command(string label, string text, string button, Action<TextBlock> act)
+    {
+        var all = new StackPanel { Margin = new Thickness(0, 0, 0, 11) };
+        var l = T(label, 12, Pale); l.Margin = new Thickness(1, 0, 0, 5); all.Children.Add(l);
+        var d = new DockPanel { Margin = new Thickness(12, 0, 4, 0), Height = 38 };
+        TextBlock word = null;
+        var b = Button(button, null, delegate { act(word); }); word = (TextBlock)((StackPanel)((Border)b).Child).Children[0]; DockPanel.SetDock(b, Dock.Right); d.Children.Add(b);
+        var t = T(text, 13, White); t.FontFamily = new FontFamily("Cascadia Mono, Consolas"); t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = text; t.Margin = new Thickness(0, 0, 10, 0); d.Children.Add(t);
+        all.Children.Add(new Border { Child = d, CornerRadius = new CornerRadius(10), Background = B("#66050A12"), BorderBrush = B("#26C9D6E6"), BorderThickness = new Thickness(1) });
+        return all;
+    }
+
+    static Action<TextBlock> Copy(string text)
+    {
+        return word => {
+            try { Clipboard.SetDataObject(text, true); word.Text = X("Copied", "Скопійовано"); }
+            catch (System.Runtime.InteropServices.COMException) { word.Text = X("Try again", "Ще раз"); }  // another program holds the clipboard
+        };
+    }
+
+    FrameworkElement HowTo(Dict a)
+    {
+        string service = S(a, "service"), command = S(a, "command") ?? service.ToLower(), brief = S(a, "short"), dir = S(a, "dir");
+        bool windows = S(a, "place") == "Windows", own = dir != "." + service.ToLower();
+        Look k; if (!Looks.TryGetValue(service, out k)) k = Other;
+        var box = new StackPanel();
+        box.Children.Add(TitleRow(service, Who(a), k));
+        string once = service == "Codex" ? " exec " : " -p ", question = X("your question", "ваше питання");
+        if (brief != null) box.Children.Add(Command(X("Start a chat", "Почати розмову"), brief, X("Copy", "Копіювати"), Copy(brief)));
+        box.Children.Add(Command(brief != null ? X("The same, in full", "Те саме повністю") : X("Start a chat", "Почати розмову"), command, X("Copy", "Копіювати"), Copy(command)));
+        var ask = (brief ?? command) + once + "\"" + question + "\"";
+        box.Children.Add(Command(X("Ask one question and get the answer", "Поставити одне питання й отримати відповідь"), ask, X("Copy", "Копіювати"), Copy(ask)));
+        if (own && brief == null && !windows)
+            box.Children.Add(Command(X("Short command instead of the long one", "Коротка команда замість довгої"), dir.TrimStart('.'), X("Create", "Створити"), word => MakeShort(a, word)));
+
+        var note = windows ? X("Type it in PowerShell in Windows.", "Набирайте в PowerShell у Windows.") : X("Type it in a WSL terminal.", "Набирайте в терміналі WSL.");
+        if (own) note += " " + X("This account has its own settings and history in ~/" + dir + ", so what you set up for another account does not apply here.",
+            "Цей акаунт має власні налаштування й історію в ~/" + dir + ", тож налаштування інших акаунтів тут не діють.");
+        if (own && service == "Gemini") note += " " + X("Programs that Gemini starts see this folder as the home directory.", "Програми, які запускає Gemini, бачать цю папку як домашню.");
+        box.Children.Add(Words(note, 2));
+        var open = Button(X("Open in a terminal", "Відкрити в терміналі"), null, delegate {
+            if (windows) Start("powershell.exe", "-NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(command)));
+            else Script("open " + service + " \"" + dir + "\"");
+            Close(null);
+        });
+        open.HorizontalAlignment = HorizontalAlignment.Left; open.Margin = new Thickness(0, 15, 0, 0); box.Children.Add(open);
+        return box;
+    }
+
+    async void MakeShort(Dict a, TextBlock word)
+    {
+        word.Text = "…";
+        string name = "";
+        try { name = (await Task.Run(() => Run("--cd \"" + Home + "\" --exec python3 accounts.py short " + S(a, "service") + " \"" + S(a, "dir") + "\"", Encoding.UTF8, 30))).Trim(); } catch (Exception) { }
+        if (name == "") { word.Text = X("Name is taken", "Назва зайнята"); return; }
+        a["short"] = name; if (sheet != null) Open(HowTo(a), 440);
+    }
+
+    static void Script(string args) { Start("wsl.exe", "--cd \"" + Home + "\" --exec python3 accounts.py " + args); }
+    static void Start(string program, string args)
+    {
+        try { Process.Start(new ProcessStartInfo(program, args) { UseShellExecute = true, WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) }); }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+
+    FrameworkElement Add()
+    {
+        var box = new StackPanel(); string service = "Claude";
+        box.Children.Add(TitleRow(X("Add an account", "Додати акаунт"), "", null));
+        var row = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Margin = new Thickness(-4, 0, -4, 14) };
+        var chips = new Dictionary<string, Border>();
+        var name = new TextBox { FontSize = 14, FontFamily = Face, Foreground = White, CaretBrush = White, Background = Brushes.Transparent, BorderThickness = new Thickness(0), MaxLength = 20,
+            VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 9, 0) };
+        var hint = Words("", 8); hint.MinHeight = 36;
+        FrameworkElement go = null;
+        Func<string> bad = () => {
+            var n = name.Text.Trim().ToLower();
+            if (n == "") return X("A short name for yourself, for example work.", "Коротка назва для себе, наприклад work.");
+            if (!System.Text.RegularExpressions.Regex.IsMatch(n, "^[a-z0-9][a-z0-9-]*$")) return X("Only Latin letters, digits and hyphens.", "Лише латинські літери, цифри та дефіс.");
+            if (System.Text.RegularExpressions.Regex.IsMatch(n, "bak|backup|old|copy|restored")) return X("Folders with this word are skipped as copies. Choose another name.", "Папки з таким словом пропускаються як копії. Виберіть іншу назву.");
+            if (Items(data, "accounts").Cast<Dict>().Any(a => S(a, "dir") == "." + service.ToLower() + "-" + n)) return X("You already have this name.", "Така назва вже є.");
+            return null;
+        };
+        Action look = () => {
+            foreach (var c in chips) { bool on = c.Key == service; var tone = Looks[c.Key].Tone;
+                c.Value.Background = new SolidColorBrush(Thin(tone, on ? 0.24 : 0.05)); c.Value.BorderBrush = on ? Looks[c.Key].Bar : B("#26C9D6E6"); }
+            var wrong = bad(); go.Opacity = wrong == null ? 1 : 0.45;
+            var made = service.ToLower() + "-" + name.Text.Trim().ToLower();
+            hint.Text = wrong ?? X("Its command will be " + made + ".", "Його команда буде " + made + ".");
+        };
+        Action start = () => {
+            if (bad() != null) return;
+            Script("add " + service + " " + name.Text.Trim().ToLower() + (ukrainian ? " uk" : "")); Close(null);
+        };
+        foreach (var k in Looks)
+        {
+            var key = k.Key;
+            var inside = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            inside.Children.Add(Logo(k.Value, 17)); var t = T(key, 13.5, White); t.Margin = new Thickness(8, 0, 0, 1); inside.Children.Add(t);
+            var chip = new Border { Child = inside, Height = 40, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1), Margin = new Thickness(4, 0, 4, 0), Cursor = Cursors.Hand };
+            chip.MouseLeftButtonDown += delegate(object o, MouseButtonEventArgs e) { e.Handled = true; service = key; look(); name.Focus(); };
+            chips[key] = chip; row.Children.Add(chip);
+        }
+        box.Children.Add(row);
+        var label = T(X("Name", "Назва"), 12, Pale); label.Margin = new Thickness(1, 0, 0, 5); box.Children.Add(label);
+        box.Children.Add(new Border { Child = name, Height = 38, CornerRadius = new CornerRadius(10), Background = B("#66050A12"), BorderBrush = B("#40C9D6E6"), BorderThickness = new Thickness(1) });
+        box.Children.Add(hint);
+        box.Children.Add(Words(X("A terminal opens and then the login page in the browser. Choose the new account there: the browser may still be logged in to another one.",
+            "Відкриється термінал, а потім сторінка входу в браузері. Оберіть там новий акаунт: браузер може ще пам'ятати інший."), 2));
+        go = Button(X("Log in", "Увійти"), null, start); go.HorizontalAlignment = HorizontalAlignment.Left; go.Margin = new Thickness(0, 15, 0, 0); box.Children.Add(go);
+        name.TextChanged += delegate { look(); };
+        name.KeyDown += delegate(object o, KeyEventArgs e) { if (e.Key == Key.Enter) start(); };
+        name.Loaded += delegate { name.Focus(); };
+        look();
+        return box;
+    }
+
     // ---------- small things ----------
 
     static string X(string english, string ukrainianText) { return ukrainian ? ukrainianText : english; }
@@ -524,17 +691,24 @@ public class Widget : Window
             w.Left = right ? a.Right - w.ActualWidth : a.Left; w.Top = down ? a.Bottom - w.ActualHeight : a.Top;
             note("open "); w.Fold(true); note("strip"); w.Fold(false); note("open ");
         }
+        w.Open(w.Add(), 400); w.UpdateLayout(); log.AppendLine("add window: " + w.sheet.IsVisible + " " + w.sheet.ActualWidth + "x" + w.sheet.ActualHeight);
+        foreach (Dict one in Items(w.data, "accounts")) { w.Open(w.HowTo(one), 440); log.AppendLine("how to: " + S(one, "command") + " " + w.sheet.IsVisible + " " + w.sheet.ActualHeight); }
+        w.Close(null); log.AppendLine("closed: " + (w.sheet == null) + ", widget still there: " + w.IsVisible);
         bool was = StartsWithWindows();
         StartWithWindows(true); using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) log.AppendLine("start on: " + k.GetValue("AiLimits"));
         StartWithWindows(false); log.AppendLine("start off: " + !StartsWithWindows()); StartWithWindows(was);
-        File.WriteAllText(file, log.ToString()); app.Shutdown();
+        File.WriteAllText(file, log.ToString()); w.live = false; app.Shutdown();
     }
 
-    // --picture <file.png> <cards|strip> <numbers.json> <en|uk>: draws the widget into a file without touching the screen
-    static void Picture(string file, bool small, string numbers, string language)
+    // --picture <file.png> <cards|strip|add|howto|howto-last> <numbers.json> <en|uk>: draws the widget into a file without touching the screen
+    static void Picture(string file, string what, string numbers, string language)
     {
-        var w = new Widget(); w.strip = small; w.data = Read(numbers); ukrainian = language == "uk"; w.Draw(); w.Content = null;
-        var c = new Border { Child = w.all, Background = Fade(1, C("#5B7FA0"), 0, C("#0B1220"), 0.4, C("#6A5A9C"), 1), Padding = new Thickness(20) };
+        var w = new Widget(); w.strip = what == "strip"; w.data = Read(numbers); ukrainian = language == "uk"; w.Draw(); w.Content = null;
+        FrameworkElement show = w.all;
+        if (what == "add") show = Glass(w.Add(), 400, 18, new Thickness(20, 16, 20, 18));
+        if (what == "howto") show = Glass(w.HowTo(Items(w.data, "accounts").Cast<Dict>().First(a => S(a, "short") != null)), 440, 18, new Thickness(20, 16, 20, 18));
+        if (what == "howto-last") show = Glass(w.HowTo(Items(w.data, "accounts").Cast<Dict>().Last()), 440, 18, new Thickness(20, 16, 20, 18));
+        var c = new Border { Child = show, Background = Fade(1, C("#5B7FA0"), 0, C("#0B1220"), 0.4, C("#6A5A9C"), 1), Padding = new Thickness(20) };
         c.Measure(new Size(3000, 3000)); c.Arrange(new Rect(c.DesiredSize)); c.UpdateLayout();
         var r = new RenderTargetBitmap((int)(c.ActualWidth * 2), (int)(c.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32); r.Render(c);
         var p = new PngBitmapEncoder(); p.Frames.Add(BitmapFrame.Create(r)); using (var f = File.Create(file)) p.Save(f);

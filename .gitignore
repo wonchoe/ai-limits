@@ -1,0 +1,4 @@
+__pycache__/
+*.exe
+last.json
+settings.json

@@ -1,0 +1,20 @@
+#!/bin/bash
+# pictures.sh: draws the pictures of the README with invented accounts. Run install.sh first.
+set -e
+cd "$(dirname "$0")"
+app=$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')")/AiLimits
+python3 - > "$app/demo.json" <<'P'
+import json, time
+now = int(time.time()); H = 3600; D = 24 * H
+def w(minutes, used, left): return {"minutes": minutes, "used": used, "resets": now + left + 90, "label": None}
+def a(service, name, plan, *windows): return {"service": service, "email": name + "@example.com", "plan": plan, "dir": "", "where": ["WSL"], "asof": now, "windows": windows}
+print(json.dumps({"at": now, "accounts": [
+    a("Claude", "work", "Ultra", w(10080, 42, 3 * D + 6 * H)), a("Claude", "personal", "Pro", w(300, 93, 1 * H + 24 * 60), w(10080, 61, 2 * D)),
+    a("Codex", "work", "Plus", w(10080, 18, 5 * D + 2 * H)), a("Codex", "side-project", "Plus", w(10080, 0, 7 * D), w(300, 0, 5 * H)),
+    a("Gemini", "personal", None, w(10080, 67, 1 * D + 9 * H)), a("Gemini", "work", None, w(10080, 0.6, 4 * D + 20 * H))]}))
+P
+cd "$app"
+./AiLimits.exe --picture cards.png cards demo.json en
+./AiLimits.exe --picture strip.png strip demo.json en
+./AiLimits.exe --picture cards-uk.png cards demo.json uk
+cd - >/dev/null; mv "$app"/{cards,strip,cards-uk}.png .; rm "$app/demo.json"

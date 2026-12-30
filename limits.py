@@ -16,6 +16,7 @@ WAIT = 75            # seconds for one program
 CLAUDE_FRESH = 1800  # Claude takes about 20 s of processor time to start: its own saved numbers are used while they are younger than this
 FORCE = "--now" in sys.argv
 COPY = re.compile(r"(bak|backup|old|copy|restored)", re.I)  # a copied login must not be used, it could log out the real one
+PLAIN = re.compile(r"[A-Za-z0-9._-]+")  # the name of a folder becomes part of a command, so nothing else is let in
 
 # The program of every AI and the variable that gives it a folder of its own. Gemini has none, it gets another home directory
 OWN = {"Claude": ("claude", "CLAUDE_CONFIG_DIR"), "Codex": ("codex", "CODEX_HOME"), "Gemini": ("agy", "HOME")}
@@ -55,7 +56,7 @@ def folders(home):
     """The folders in a home where a CLI could keep a login."""
     try:
         with os.scandir(home) as it:
-            return sorted(e.path for e in it if not COPY.search(e.name) and is_dir(e))
+            return sorted(e.path for e in it if PLAIN.fullmatch(e.name) and not COPY.search(e.name) and is_dir(e))
     except OSError:
         return []
 
